@@ -1,0 +1,963 @@
+---
+title: "Final Assessment - Statistics and Data Science II"
+author: "Olivia Blantz"
+format: html
+editor: visual
+---
+
+# Final Assessment: Statistics and Data Science II UC3M
+
+## Assignment Introduction
+
+This project will build two separate models: a regression model to predict the price of an IKEA product, and a classification model to predict whether or not an item will go on sale. It works with a pre-cleaned data set that contains multiple variables measured across different IKEA furniture items.
+
+This report explores the data, performs feature engineering, and then builds multiple models before concluding which are best, meanwhile justifying these decisions.
+
+### Libraries and Seed
+
+```{r lib-seed}
+# data manipulation 
+library(tidyverse)
+library(dplyr)
+# EDA
+library(DataExplorer)
+library(ggplot2) # for visualizations
+library(gridExtra)
+# for modeling
+library(caret)
+library(glmnet)
+library(MASS)
+# model evaluation
+library(pROC)
+library(car)
+library(mctest)
+# correlation 
+library(corrplot)
+library(GGally)
+
+# fix package conflicts 
+select <- dplyr::select
+
+# set seed 
+set.seed(123)
+```
+
+### Load Data
+
+```{r data}
+ikea <- read_csv("ikea_data.csv")
+```
+
+## Part 1: Exploratory Data Analysis (EDA)
+
+The first step to building a successful model is always exploratory data analysis (EDA). It is vital to understand the data and check for anomalies or trends that could affect the models' performance. This usually involves running some forms of descriptive or summary statistics, and visualizing the data patterns and characteristics. The analysis here will utilize the DataExplorer package to examine the structure of the dataset, and to best prepare it for building an effective model.
+
+### 1.1 Basic Summary Statistics
+
+```{r sum-stats}
+# summary statistics for all variables
+summary(ikea)
+
+# gets basic data structure information 
+str(ikea)
+
+# uses DataExplorer
+introduce(ikea)
+
+# summary statistics of target variable: price
+summary(ikea$price)
+```
+
+This code gives the basic statistics of the data. It allows us to understand the data set's dimensions, memory usage, and variable types.
+
+The data set consists of 13 variables which are measured across 3,694 observations. We have 8 discrete variables, 5 continuous, and 0 columns are missing.
+
+The continuous numeric variables are: item_id, price, depth, height, and width.
+
+The string variables are: name, category, old_price, link, other_colors, short_description, and designer. Some of these will need to be adjusted to factors, which will be done in Part 2. Some will likely need to be excluded from the model because they provide no insightful information to help with a prediction model (such as item_id for the numeric variables, link, name, etc.).
+
+Old_price should also be excluded, as it is directly correlated to price. However, examining old_price does reveal that this data set uses Saudi Riyals (SRs) as its unit of price.
+
+The logical variables are: sellable_online (which can be represented as either TRUE/FALSE).
+
+The summary statistics of the target variable (price) shows that the variable has a median that is about half the value of the mean. A quarter of our observations fall at or below 180.9 SRs, and 75% of our observations fall at or below 1,429 SRs. Our minimum price is 3 SRs, and the maximum is 9,595. This is our first clue that the target variable likely has a non-normal distribution. These statistics demonstrate numerically the target variable is likely skewed to the right.
+
+### 1.2 Distribution Analysis (Numeric)
+
+Now, we can make some visualizations is to assess normality and identify potential transformations we need before building the models.
+
+```{r dist}
+#intro to data
+plot_intro(ikea)
+
+plot_histogram(ikea)
+plot_density(ikea)
+
+# summary statistics of dimensions
+summary(ikea |> dplyr::select(depth, height, width))
+
+# price (target variable)
+ggplot(ikea, aes(x = price)) +
+  geom_histogram(bins = 50, fill = "steelblue") +
+  labs(title = "Distribution of Price")
+
+## View quantile-quantile plot of all continuous variables
+plot_qq(ikea)
+
+```
+
+The first graph shows our data classifications. Again, it is confirmed that we have 100% of our observations, with 0 missing observations or columns. This indicates that handling of NAs won't be necessary in our data preparation process.
+
+Both the histogram and density plots demonstrate that each numeric variable appears to be skewed rightward. In this case, the item_id variable need not be considered, because it is a classifier and the number does not hold intrinsic numeric value.
+
+The summary statistics of the depth, height, and width, allows us to see the distribution of sizes, which may be crucial in modeling the price of an object. These numbers confirm what we can see in the plots: a higher mean than median in all cases.
+
+I also included a more legible histogram of our price variable. This allows us to more clearly see that price is right-skewed with long tail towards the upper end of the x-axis.
+
+The quantile-quantile plot shows the overall normality of the variables. Again, it confirms the theory that our numeric variables are skewed right. Price seems to show the largest skew, with an exaggerated departure from the line which indicates normality at the upper end of the plot. This probably indicates that a few expensive items are skewing the data.
+
+Having observed the right skew to the numeric variables, with the most extreme deviation from normality being in our target variable price, we can assume that a log transformation of this variable might help when building our regression model.
+
+### 1.3 Categorical Analysis
+
+This code shows us a comprehensive view of the categorical data In the data set. These categorical variables will be changed to factors later for our modeling.
+
+```{r cat-analysis}
+# category distribution (tibble)
+ikea |> 
+  count(category) |> 
+  arrange(desc(n)) |> 
+  mutate(percent = n / sum(n) * 100)
+
+# sellable online
+table(ikea$sellable_online)
+prop.table(table(ikea$sellable_online))
+
+# other colors available
+table(ikea$other_colors)
+prop.table(table(ikea$other_colors))
+
+# price by sellable_online
+ikea |> 
+  group_by(sellable_online) |> 
+  summarise(
+    n = n(),
+    mean_price = mean(price),
+    median_price = median(price)
+  )
+
+# price by other_colors
+ikea |> 
+  group_by(other_colors) |> 
+  summarise(
+    n = n(),
+    mean_price = mean(price),
+    median_price = median(price)
+  )
+
+# visualization of the categorical variables 
+plot_bar(ikea)
+```
+
+In terms of the category variable, the first tibble shows that the most frequently occurring category is tables and desks. They make up about 16.6% of the total observations.
+
+Next, we see that the vast majority of observations are available online, with only 28 being not available, representing less than 1% of the total observations in the data. The mean price of the furniture not available is only 445.57 SRs, but the median is 197.5 SRs. The mean price of furniture available online is about 1083 SRs, while the median price is 545. These differences again are representing a difference in relationship to price, meaning they may be important predictors.
+
+The split of furniture available in only 1 color versus many is more even, with 2182 observations in the former category (59% of observations), and 1512 in the later (41%). The mean price of furniture only available in 1 color is 983 SRs, and the median price is 450 SRs. For furniture available in multiple colors, the mean price is about 1215 SRs and the median price is about 672. This also represents some expensive outliers.
+
+### 1.4 Character Variable: Designers
+
+A character variable that may be of interest to us for our model is the design variable. Here, I briefly check the most frequently occurring designers in our dataset.
+
+```{r designers}
+# count top designers by number of products
+ikea |> 
+  count(designer, sort = TRUE) |> 
+  head(20)
+```
+
+We can see that the designer variable has a lot of variety. with many unique names appearing. Some designers appear more often than others. For example, IKEA of Sweden is unsurprisingly the most commonly occurring designer in the data.
+
+### 1.5 Bivariate Analysis
+
+#### Correlation Analysis
+
+Understanding correlation is key to complete bivariate analysis of our data. Here, we use Spearman correlation as it is more robust to outliers than Pearson correlation. I selected only the numeric variables.
+
+```{r corr}
+# select numeric variables 
+numeric_vars <- ikea |> 
+  dplyr::select(price, depth, height, width)
+
+# spearman correlation 
+ggcorr(numeric_vars, label = TRUE, method = c("all.obs", "spearman"))
+
+# pearson for comparison
+cor_matrix <- cor(numeric_vars, use = "complete.obs")
+print(round(cor_matrix, 2))
+corrplot(cor_matrix, method = "number", type = "upper")
+```
+
+From the matrix, we can see that all measures of furniture dimensions (the numeric variables) seem to be correlated with price at a Spearman correlation of 0.6 or higher. The highest observed correlation is between price and width, with 0.8. We can also see that dimensions seem to be correlated with each other, which we expected. This hints at multicollinearity among these predictors, meaning we will have to use regularization methods to combat this in our model.
+
+#### Categorical Variables and Price
+
+It is vital to understand the relationships between other features and the target variable of price before beginning a model. Here, we are focusing on the categorical variables in the data set.
+
+```{r price-cat}
+# price by category summary statistics
+ikea |> 
+  group_by(category) |> 
+  summarise(
+    n = n(),
+    mean_price = mean(price),
+    median_price = median(price),
+    sd_price = sd(price),
+    min_price = min(price),
+    max_price = max(price)
+  ) |> 
+  arrange(desc(mean_price))
+
+# category and price with ggplot
+ggplot(ikea, aes(x = reorder(category, price, FUN = median), y = price)) +
+  geom_boxplot(fill = "lightblue") +
+  coord_flip() +
+  labs(title = "Price Distribution by Category",
+       x = "Category", y = "Price (SR)") +
+  theme_minimal()
+
+# boxplot: price by sellable_online
+ggplot(ikea, aes(x = as.factor(sellable_online), y = price)) +
+  geom_boxplot() +
+  labs(title = "Price by Online Availability", x = "Sellable Online")
+```
+
+Here, we see the summary statistics for prices across different categories of furniture types in our data. We can observe a wide range between minimum and maximum prices. We also see a high standard deviation in prices as well within categories. Certain categories also tend to be more expensive than others, such as wardrobes and sofas. These also happen to be bigger typically, and may relate to our dimension variables.
+
+These findings suggest that due to the differences in average price across categories, it's likely that category will be an important predictor in our model. However, because of the high variance within each category, other features will be needed to explain price differences. These findings also reinforce that idea that a log transformation of price might help, because it would compress the tail end of the data.
+
+We also see the relationship between price and the online availability variable. We observe a similar median value, with the products available online having many more high-priced outliers.
+
+#### Dimensions and Price
+
+```{r scatt}
+# scatterplots with smoothing
+p1 <- ggplot(ikea, aes(x = depth, y = price)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "loess") +
+  labs(title = "Depth vs Price")
+
+p2 <- ggplot(ikea, aes(x = height, y = price)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "loess") +
+  labs(title = "Height vs Price")
+
+p3 <- ggplot(ikea, aes(x = width, y = price)) +
+  geom_point(alpha = 0.3) +
+  geom_smooth(method = "loess") +
+  labs(title = "Width vs Price")
+
+grid.arrange(p1, p2, p3, ncol = 2)
+```
+
+These graphs examine the relationship between an object's price and its size dimensions. We can see that the dots do not fall evenly across the lines, which reveals non-linear relationships. Width seems to have the best fit to the line, but it is still not well fit. All dimension indicators seem to have a positive correlation with price (at least at first). However, the plot for height has an interesting drop at the end, mostly due to one very strong outlier. Mostly, we are seeing strong heteroscedasticity, meaning that the variance in price increases as the dimensions also increase. This reinforces that log-transforming price could help stabilize variance.
+
+### 1.6 Summary of Key EDA Findings
+
+Our dataset is 3,694 products with 13 variables, and we confirmed that is was pre-cleaned with no missing values (thanks Emma!).
+
+Our target variable for the first model (price) has a right-skewed distribution. It also has a very wide range. We also observed high variation of price between furniture categories.
+
+We also identified some potential predictors. Dimensions, category, and designer could be used. Both category and designer will need to be turned into factors for modeling, and the dimensions will need to be feature engineered as they show non-linear relationships.
+
+------------------------------------------------------------------------
+
+## Part 2: Data Preparation and Feature Engineering
+
+### 2.1: Create Discount Target Variable (for Classification Model)
+
+For our first step, we will create our binary target variable for the classification model. This will create a new factor variable, that classifies an observations as having been discounted (1) or not (0)
+
+```{r discount}
+ikea_model <- ikea |> 
+  mutate(
+    is_discounted = case_when(
+      old_price == "No old price" ~ "No",
+      is.na(old_price) ~ NA_character_,
+      TRUE ~ "Yes"
+    ),
+    is_discounted = factor(is_discounted, levels = c("Yes", "No"))
+  )
+
+# verify
+table(ikea_model$is_discounted)
+```
+
+We can now see with the counts that most products are not discounted (about 83%). This is important to consider when evaluating our classification model.
+
+### 2.2: Convert Categorical Variables to Factors
+
+We cannot accurately model with categorical variables left in their current form. Due to our EDA, we saw they could be helpful in predicting price. So, we will encode them to factor variables here to allow for R to be able to interpret them as predictors.
+
+```{r factors}
+# convert categorical variables to factors
+ikea_model <- ikea_model |> 
+  mutate(
+    category = as.factor(category),
+    sellable_online = as.factor(sellable_online),
+    other_colors = as.factor(other_colors)
+  )
+
+# verify
+str(ikea_model |> dplyr::select(category, sellable_online, other_colors, is_discounted))
+
+view(ikea_model)
+```
+
+Now, we can see that all the categorical variables are appearing as factors in our dataset.
+
+### 2.3: Feature Engineering - Designer Grouping
+
+Here, we are grouping the rare designers to reduce cardinality. This will help us prevent over fitting and reduces the number of dummy variables needed.
+
+```{r des-group}
+# group rare designers 
+ikea_model <- ikea_model |> 
+  mutate(
+    designer_grouped = case_when(
+      designer %in% c("IKEA of Sweden", "K Hagberg/M Hagberg", 
+                      "Nike Karlsson", "Francis Cayouette",
+                      "Ehlén Johansson") ~ designer,
+      is.na(designer) ~ "Unknown",
+      TRUE ~ "Other"
+    ),
+    designer_grouped = as.factor(designer_grouped)
+  )
+
+# Check designer grouping
+table(ikea_model$designer_grouped)
+```
+
+Now, we see that we have 6 factors, including the top 5 observed designers in the data set along with a separate "other" category which groups the less commonly observed designers together.
+
+### 2.4: Feature Engineering - Multicollinearity
+
+Here, we tackle the dimension variable in our data set, including height, width, and depth. To deal with the multicollinearity and also create a more interpretable variable, we create a volume feature that captures the combined effect of dimensions.
+
+```{r volume}
+# volume variable
+ikea_model <- ikea_model |> 
+  mutate(
+    volume = depth * height * width
+  )
+```
+
+Next, I perform a logarithmic transformation of the target variable price.
+
+```{r log-tran}
+# apply log transformation to price 
+ikea_model <- ikea_model |>
+  mutate(log_price = log(price))  
+```
+
+### 2.5: Feature Selection
+
+Before creating the final datasets and beginning the modeling, it's vital to remove the variables that will not be useful for the model. Here, we remove item_id, name, old_price, link, short_description, price, and designer (as we now have the grouped factor variable).
+
+```{r select}
+# variable selection
+ikea_model <- ikea_model |> 
+  dplyr::select(
+    -item_id,           
+    -name,              
+    -old_price,         
+    -link,              
+    -short_description, 
+    -designer, 
+    -price
+  )
+
+# remaining predictors 
+names(ikea_model)
+```
+
+Now, we can see that we are left with 10 variables: category, log_price, sellable_online, other_colors, designer_grouped, depth, height, width, is_discounted, and volume.
+
+We remove old_price because is a circular variable. For our classification model, the target variable is_discounted is derived directly from this variable, so it cannot be used.
+
+### 2.6: Create Separate Datasets for Regression and Classification
+
+We will need separate datasets, one for the regression model and another for our classification model. I made the tactical decision to remove the is_discounted variable from the regression dataset. This is because an item discounted in itself is a marker of lower price, and it is derived from our target variable. The idea that furniture on discount is cheaper is not new or revealing. So, while it probably would have a large negative coefficient, this variable doesn't help us discover what product characteristic drive pricing, it is rather a temporary status that will inevitably and directly always negatively effect price. I also dropped the log_price from the classification model data. This is because using price to predict discount status would be circular reasoning, as a discounted item would have a lower price by definition. By not including it, the model should be better at predicting the type of furniture that will be discounted, which I interpreted to be the goal of the assignment.
+
+```{r datasets}
+# REGRESSION DATASET
+ikea_regression <- ikea_model |> 
+    dplyr::select(-is_discounted)
+
+# CLASSIFICATION DATASET 
+ikea_classification <- ikea_model |>
+  dplyr::select(-log_price) 
+```
+
+### 2.7: Splitting Data
+
+The next crucial step is to split both our datasets into and 80/20 ratio. We will train each model with 80% of the data, and reserve the last 20% for testing their performance.
+
+```{r split}
+set.seed(123)
+# REGRESSION SPLIT
+reg_train_idx <- createDataPartition(ikea_regression$log_price, p = 0.8, list = FALSE)
+reg_train <- ikea_regression[reg_train_idx, ]
+reg_test <- ikea_regression[-reg_train_idx, ]
+
+# CLASSIFICATION SPLIT
+class_train_idx <- createDataPartition(ikea_classification$is_discounted, p = 0.8, list = FALSE)
+class_train <- ikea_classification[class_train_idx, ]
+class_test <- ikea_classification[-class_train_idx, ]
+
+# check balance in splits
+prop.table(table(class_train$is_discounted))
+```
+
+After splitting our data, I checked the ratio of elements that are discounted or not in our classification model training data. We observe around 82% of the observations used to train the model are not on sale. This is a warning for us when evaluating the classification model, which could predict 100% of the items to be not on sale and still claim high accuracy. This signifies that we must use methods besides accuracy, such as AUC and sensitivity, to assess the model's ability to correctly identify discounted products.
+
+### 2.8: Scaling
+
+Instead of manually scaling, the caret package will handle pre-processing. This is cleaner and ensures proper handling during cross-validation, meaning that the scaling will be learned only from the training data.
+
+## Part 3: Model 1 - Predicting Price
+
+Now, we will begin constructing and testing models to predict the price of IKEA products. I will build multiple regression models and compare their performance. Based on EDA findings (multicollinearity among dimensions, non-linear relationships), I predict that regularization methods should perform well.
+
+#### Define Cross-Validation Settings
+
+Here, we will define cross-validation settings for the regularized models.
+
+```{r cross-val}
+set.seed(123)
+# cross-validation control 
+train_control <- trainControl(
+  method = "cv",
+  number = 10
+)
+
+# lambda grid for regularization
+lambda_grid <- 10^seq(-3, 3, length = 100)
+```
+
+With this code, it conducts hyper parameter tuning with the caret package using 10-fold cross-validation. This splits our training data into 10 parts, training on 9 and then validating on the final. The model then rotates through all the possible combinations of training and validating. This way, we are allowing the model to identify the optimal regularization strength.
+
+### 3.1 Baseline Linear Regression
+
+Here, we code our first most basic linear regression model, including all the predictors from our dataset. The scaling is handled here with the caret package.
+
+```{r lr}
+set.seed(123)
+# standard linear regression
+linear_model <- train(
+  log_price ~ .,
+  data = reg_train,
+  method = "lm",
+  metric = "RMSE",
+  trControl = train_control,
+  preProcess = c("center", "scale")  # Scaling handled here
+)
+
+# summary
+summary(linear_model$finalModel)
+
+# cv results
+linear_model$results
+```
+
+Our first model produced an R squared of 0.76 and RMSE of 0.731. This indicates that approximately 76% of the variability in log-transformed prices is explained by the predictors in the model. The relatively small standard deviations of RMSE and R-squared also suggests that the model’s performance is stable. Despite a strong performance, the linear model may still be affected by multicollinearity or overfitting. Next, we will examine the assumptions before modeling with other methods.
+
+#### Check Linear Regression Assumptions
+
+These plots check the core assumptions required for a successful linear regression model.
+
+```{r assump}
+# linearity check
+plot(linear_model$finalModel, 1)
+
+# normality of residuals
+plot(linear_model$finalModel, 2)
+
+# homoscedasticity
+plot(linear_model$finalModel, 3)
+
+# influential points
+plot(linear_model$finalModel, 4)
+reg_train[2781, ]
+```
+
+The first plot shows the residuals vs fitted values. It checks for linearity and constant variance. Ideally, it would depict points randomly scattered around the zero. Our plot shows that the residuals are relatively following our line. The curve of the red line also tells us there is some non-linearity due to the slight curves.
+
+The second plot checks if residuals are normally distributed. Ideally, the points would follow the dotted line. Ours mostly does, with slight deviations on either end.
+
+The third plot shows scale-location. Ideally, we would want the red line to appear straight and flat, surround by an even spread of points. Our line slopes slightly down in the middle, but the spread remains relatively even.
+
+The final plot shows Cooks Distance. It identifies the observations that have a disproportionate effect on our model. We can see the observation X2781 has a Cooks Distance that is around 0.5, which is very high. After observing the data point, this seems to be a massive wardrobe, and it will be kept as a real data point and not an entry error. This represents the difficulties in creating an accurate predictive model with the presence of such outliers.
+
+```{r VIF}
+# VIF for multicollinearity 
+tryCatch({
+  vif_values <- vif(linear_model$finalModel)
+  print(vif_values[vif_values > 5])  # only problematic 
+}, error = function(e) {
+})
+```
+
+Here, we see only the problematic VIF values, as defined in our code as those greater than 5. These all indicate high multicollinearity. This is expected considering the fact that certain categories usually have a "typical" size. While in a baseline model this inflates the coefficient standard error, we now can attempt to use other regularization methods to handle these collinearity issues by shrinking them.
+
+### 3.2: Ridge Regression
+
+Next, we will try to create a Ridge regression, which handles multicollinearity by shrinking coefficients toward zero without eliminating them. The following code creates the model with every predictor variable included. Our alpha by definition will be 0.
+
+```{r ridge1}
+set.seed(123)
+# ridge regression
+ridge_model <- train(
+  log_price ~ .,
+  data = reg_train,
+  method = "glmnet",
+  metric = "RMSE",
+  trControl = train_control,
+  tuneGrid = expand.grid(alpha = 0, lambda = lambda_grid),
+  preProcess = c("center", "scale")
+)
+
+ridge_model
+
+# parameters
+ridge_model$bestTune
+
+# lambda vs RMSE
+plot(ridge_model)
+
+# coefficients
+ridge_coef <- coef(ridge_model$finalModel, s = ridge_model$bestTune$lambda)
+ridge_coef
+
+
+```
+
+Our model has selected a lambda of 0.087 with an RMSE of 0.753. This indicates that approximately 75% of the variability in log-transformed price is explained by the model.
+
+Compared to the standard linear regression model, ridge regression does not improve predictive performance. This is shown by the slightly higher RMSE and lower R-squared. This suggests that multicollinearity is not severely affecting the baseline model’s predictions, and that the regularization done by the model does not enhance accuracy.
+
+We can see that the dimension variables such as width, height, and depth seem to have the largest positive effects on price, indicating that product dimensions are key predictors for the model of pricing, even after regularization.
+
+Next, we will see if a Lasso Regression with the ability to reduce some coefficients to 0 can outperform these last two models.
+
+### 3.3: Lasso Regression
+
+Lasso performs automatic feature selection by setting some coefficients exactly to zero.
+
+```{r lasso1}
+set.seed(123)
+# regression
+lasso_model <- train(
+  log_price ~ .,
+  data = reg_train,
+  method = "glmnet",
+  metric = "RMSE",
+  trControl = train_control,
+  tuneGrid = expand.grid(alpha = 1, lambda = lambda_grid),
+  preProcess = c("center", "scale")
+)
+
+lasso_model
+
+# parameters
+lasso_model$bestTune
+
+# coefficients 
+lasso_coef <- coef(lasso_model$finalModel, s = lasso_model$bestTune$lambda)
+lasso_coef
+
+# variables 
+sum(lasso_coef != 0) - 1  # -1 excludes intercept
+```
+
+Reviewing our model, the LASSO regression selected a lambda of 0.0017 with a corresponding RMSE is 0.73, and an R squared of about 0.76. It selected 27 variables.
+
+These results indicate that the Lasso model explains approximately 76% of the variability in log-transformed prices. This indicates is has a prediction accuracy which is comparable to the standard linear regression model. The small optimal value of lambda tells us that only minimal regularization is required, implying that most predictors contribute meaningful information to price once appropriately scaled.
+
+Because the target variable was changed with a log transformation, the coefficients now represent the approximate percentage changes, and can not be interpreted as they would in a non transformed model.
+
+We can see that as lambda increases, the model performance gets worse, with RMSE increasing and R-squared decreasing. This pattern indicates that the harsh shrinkage removes important information related to price.
+
+We can see from the model outputs that dimensions are exhibiting the largest effects on price. Volume interestingly seems to be a negative predictor, with the other dimensions being positive. This may be due to multicollinearity among dimension variables. It's also important to note that because the target variable is log_price, the regression coefficient must be interpreted as percentage changes in price, rather than absolute changes for each unit increase.
+
+Finally, we will attempt to build a log_price prediction model with Elastic Net.
+
+### 3.4: Elastic Net Model
+
+For our final price prediction model, we will try the Elastic Net, which combines Ridge and Lasso. The strength in this method is that it can balance between the two penalties.
+
+```{r en1}
+set.seed(123)
+# Elastic Net
+elastic_model <- train(
+  log_price ~ .,
+  data = reg_train,
+  method = "glmnet",
+  metric = "RMSE",
+  trControl = train_control,
+  tuneLength = 10,  # 10 combos
+  preProcess = c("center", "scale")
+)
+
+elastic_model
+
+# parameters
+elastic_model$bestTune
+
+# plot 
+plot(elastic_model)
+```
+
+For our final price prediction model, the Elastic Net has selected a lambda of 0.005 and an alpha of 0.1, with an RMSE of 0.73 and an R Squared of 0.76. We also see with this model that when the lambda increases, the RMSE worsens quickly, indicating the the penalty becomes to high and forces the model to under fit. This model shows the systemic nature of the IKEA pricing. Dimensions and category seem to lead to relatively accurate predictions of price.
+
+### 3.5: Compare Models (Cross-Validation)
+
+Now, it's time to compare the performance of our four models.
+
+```{r compare1}
+# collect models for comparison
+reg_models <- list( #name thhe models
+  Linear = linear_model,
+  Ridge = ridge_model,
+  Lasso = lasso_model,
+  ElasticNet = elastic_model
+)
+
+# compare using resamples
+reg_results <- resamples(reg_models)
+summary(reg_results)
+
+# visualize comparison
+bwplot(reg_results, metric = "RMSE")
+bwplot(reg_results, metric = "Rsquared")
+```
+
+Here, we can see that in terms of R-squared, the Linear model performed best. However, in terms of RMSE the Ridge test has the highest score. However, these differences are so minuscule that the only way to verify will be to test the models on the testing data. The success of the linear model demonstrates that the relationships between log_price as our target variable and the predictors are mostly linear. This is why the linear model has the best overall "fit" in terms of R-squared on the log scale. In the best case, it predicted nearly 80% of the variance in price, although this is also on par with the other models performances.
+
+### 3.6: Evaluate on Test Set
+
+Now, it's time to test the models on the reserved test data.
+
+```{r test1}
+# predictions 
+linear_pred <- predict(linear_model, newdata = reg_test)
+ridge_pred <- predict(ridge_model, newdata = reg_test)
+lasso_pred <- predict(lasso_model, newdata = reg_test)
+elastic_pred <- predict(elastic_model, newdata = reg_test)
+
+# caret's built-in functions on log scale
+RMSE(linear_pred, reg_test$log_price)
+MAE(linear_pred, reg_test$log_price)
+
+# caret's built-in functions
+test_results <- data.frame(
+  Model = c("Linear", "Ridge", "Lasso", "ElasticNet"),
+  RMSE = c(
+    RMSE(linear_pred, reg_test$log_price),
+    RMSE(ridge_pred, reg_test$log_price),
+    RMSE(lasso_pred, reg_test$log_price),
+    RMSE(elastic_pred, reg_test$log_price)
+  ),
+  MAE = c(
+    MAE(linear_pred, reg_test$log_price),
+    MAE(ridge_pred, reg_test$log_price),
+    MAE(lasso_pred, reg_test$log_price),
+    MAE(elastic_pred, reg_test$log_price)
+  )
+)
+
+# back-transform to original scale
+linear_pred_original <- exp(linear_pred)
+elastic_pred_original <- exp(elastic_pred)
+reg_test$price_original <- exp(reg_test$log_price)
+
+original_rmse <- RMSE(elastic_pred_original, reg_test$price_original)
+original_rmse
+
+# results
+test_results |> arrange(RMSE)
+```
+
+On our test data, we can see that ElasticNet has performed the best, with the lowest RMSE and the highest r-squared. However, again, all model perform about the same. Here, it is also important to revert the logarithmic transformation back for interpretation, which reveals our best model predicts prices with an average error of about 1,029 SRs.
+
+### 3.7: Feature Importance (from Best Model)
+
+Now, we can investigate more thoroughly which features were the most important predictors of price in our most successful model (the Elastic Net).
+
+```{r imp-features}
+# important features 
+elastic_coef_df <- as.matrix(coef(elastic_model$finalModel, s = elastic_model$bestTune$lambda))
+important_features <- data.frame(
+  Feature = rownames(elastic_coef_df),
+  Coefficient = elastic_coef_df[,1]
+) |> 
+  filter(Coefficient != 0, Feature != "(Intercept)") |> 
+  arrange(desc(abs(Coefficient)))
+
+print(important_features)
+
+# visualize
+ggplot(important_features |> head(15), 
+       aes(x = reorder(Feature, abs(Coefficient)), y = abs(Coefficient))) +
+  geom_bar(stat = "identity", fill = "steelblue") +
+  coord_flip() +
+  labs(title = "Top 15 Important Features",
+       x = "Feature", y = "Coefficient") +
+  theme_minimal()
+```
+
+This graph is very helpful to visualize which features contributed most to our prediction of price in the model. We can clearly see that all of the variables related to dimensions of the furniture were among the most important features for the models predictions.
+
+### 3.8: Regression Model Summary
+
+Our best performing regression model for predicting the log_price of product was the Elastic method.
+
+Some of the most important key predictors of price were the dimensions of the product.
+
+Some limitations for these models was the high variance for the expensive items in our data. We also must be careful with interpreting our models coefficients due to the logarithmic transformation of the target variable price.
+
+## Part 4: Model 2 - Identifying Discounted Products
+
+Now that we have built a regression model to predict product prices, the next step is to build a classification model to predict whether a product will be discounted.
+
+#### Prepare Classification Data
+
+The first step is to examine the proportion of observations on-sale versus being sold at full price.
+
+```{r class-data}
+# verify class balance
+table(class_train$is_discounted)
+prop.table(table(class_train$is_discounted))
+```
+
+Here, we again confirm that about 82% of our observations in the training data are NOT on sale. Because this such a large portion, we will have to carefully examine our model outputs and confusion matrix to ensure that the model is not simply classifying every observations as not on-sale. Essentially, accuracy might not be the best measure of a good model in this case, due to the present class-imbalance.
+
+#### Define Classification Cross-Validation Settings
+
+```{r cross-val2}
+set.seed(123)
+# settings for classification
+ctrl_class <- trainControl(
+  method = "cv",
+  number = 5,
+  classProbs = TRUE,
+  summaryFunction = twoClassSummary
+)
+
+# verify levels 
+levels(class_train$is_discounted)
+table(class_train$is_discounted)
+
+```
+
+### 4.1: Standard Logistic Regression
+
+We will start first with a standard logistic regression model.
+
+```{r log-reg}
+set.seed(123)
+# standard logistic regression
+logistic_model <- train(
+  is_discounted ~ .,
+  data = class_train,
+  method = "glm",
+  family = "binomial",
+  trControl = ctrl_class,
+  metric = "ROC",
+  preProcess = c("center", "scale")
+)
+
+logistic_model
+```
+
+Looking at our model output, we achieved an ROC of 0.70, indicating that the discriminative ability of the model is moderate. The ROC represents the probability that the model ranks a randomly chosen discounted item higher than a randomly chosen non discounted item.
+
+Here, we can also observe our first hurdle to a classification model. We see our specificity is 0.99, meaning that out of all the products that do NOT go on sale, the model predicts them 99% of the time.
+
+Alternatively, products that do go on sale are only correctly identified about 10% of the time, as indicated by the sensitivity. Essentially, while it may appear to be a decent model at first glance, it is very bad at predicting sales, which is it's entire purpose. This is consistent with our observed class-imbalance, and signals that other modeling approaches could be used to improve the sensitivity of the model.
+
+### 4.2: Ridge Logistic Regression
+
+Next, we will try a Ridge Logistic Regression classification model.
+
+```{r ridge-log}
+set.seed(123)
+# ridge logistic regression
+logistic_ridge <- train(
+  is_discounted ~ .,
+  data = class_train,
+  method = "glmnet",
+  family = "binomial",
+  trControl = ctrl_class,
+  tuneGrid = expand.grid(alpha = 0, lambda = lambda_grid),
+  metric = "ROC",
+  preProcess = c("center", "scale")
+)
+
+logistic_ridge
+
+logistic_ridge$bestTune
+```
+
+As predetermined by the Ridge method, the alpha for our model is 0, while choosing a lambda of 0.0046.
+
+Again, this model has high specificity and low sensitivity, meaning that is very poor at correctly predicting items on sale, despite having a decent ROC (0.69).
+
+### 4.3: Lasso Logistic Regression
+
+Here, we run a Lasso Logistic Regression.
+
+```{r lasso-log}
+set.seed(123)
+# lasso logistic regression
+logistic_lasso <- train(
+  is_discounted ~ .,
+  data = class_train,
+  method = "glmnet",
+  family = "binomial",
+  trControl = ctrl_class,
+  tuneGrid = expand.grid(alpha = 1, lambda = lambda_grid),
+  metric = "ROC",
+  preProcess = c("center", "scale")
+)
+
+logistic_lasso
+
+logistic_lasso$bestTune
+
+# Selected features
+lasso_class_coef <- coef(logistic_lasso$finalModel, s = logistic_lasso$bestTune$lambda)
+lasso_class_coef[lasso_class_coef[,1] != 0, ]
+```
+
+Again, the Lasso has an "accuracy" that is bit better than randomly guessing. However, the problem of class-imbalance persists, with high specificity but very low sensitivity.
+
+The ideal lambda was identified as 0.001. We can see in the results table that when the lambda (or the "punishment") gets to high, the model gives up on predicting a product will go on-sale entirely.
+
+We can see from our output the key positive predictors of a product going on sale are: the volume, being made by Ikea or K Hagber, and a furniture item being made for children. Negative predictors are: all other dimension variables, and certain categories such as drawers or sofas and armchairs. The main understanding is that the model believes that the most informative predictors are dimensions. However, it still is a bad classifier, that almost never predicts an item is discounted.
+
+### 4.4: Elastic Net Logistic Regression
+
+Finally, we will run an Elastic Net Logistic Regression.
+
+```{r elastic-log}
+set.seed(123)
+# elastic net logistic regression
+logistic_elastic <- train(
+  is_discounted ~ .,
+  data = class_train,
+  method = "glmnet",
+  family = "binomial",
+  trControl = ctrl_class,
+  tuneLength = 10,
+  metric = "ROC",
+  preProcess = c("center", "scale")
+)
+
+logistic_elastic
+
+logistic_elastic$bestTune
+```
+
+For our logistic elastic net model, we observe an alpha of 0.2 and lambda close to 0. Essentially, similar to our price prediction model, this model prefers to keep most predictors in the model with small coefficients, and the lambda must stay small to prevent the model from stopping the prediction of sales all-together. This model produces an ROC of 0.7, and is still very bad at predicting sales correctly with low sensitivity.
+
+### 4.5: Evaluate Classification Models on Test Set
+
+Now, we will test all four of our classification models on the test data set.
+
+```{r test2}
+# predicted probabilities
+logit_prob <- predict(logistic_model, class_test, type = "prob")[, "Yes"]
+ridge_prob <- predict(logistic_ridge, class_test, type = "prob")[, "Yes"]
+lasso_prob <- predict(logistic_lasso, class_test, type = "prob")[, "Yes"]
+elastic_prob <- predict(logistic_elastic, class_test, type = "prob")[, "Yes"]
+# AUC for each model
+auc_logit <- roc(class_test$is_discounted, logit_prob, levels = c("No", "Yes"))$auc
+auc_ridge <- roc(class_test$is_discounted, ridge_prob, levels = c("No", "Yes"))$auc
+auc_lasso <- roc(class_test$is_discounted, lasso_prob, levels = c("No", "Yes"))$auc
+auc_elastic <- roc(class_test$is_discounted, elastic_prob, levels = c("No", "Yes"))$auc
+# results
+class_results <- data.frame(
+  Model = c("Logistic", "Ridge", "Lasso", "ElasticNet"),
+  AUC = c(auc_logit, auc_ridge, auc_lasso, auc_elastic)
+)
+class_results |> arrange(desc(AUC))
+
+```
+
+From the code output, we see that all our classification models achieved similar AUC values. However, the Lasso regression performed best in terms of AUC, with an AUC = 0.72. The closeness in AUCs suggests regularization does not improve classification performance for this task, and the baseline model is not over fitting.
+
+### 4.6: ROC Curve for Best Model
+
+Now, we will examine the ROC for the logistic model to determine our model's optimal threshold.
+
+```{r roc}
+# best model
+best_prob <- lasso_prob  
+
+# plot ROC curve
+plot.roc(
+  class_test$is_discounted, 
+  best_prob,
+  levels = c("No", "Yes"),  # control
+  col = "darkblue",
+  print.auc = TRUE,
+  auc.polygon = TRUE,
+  max.auc.polygon = TRUE,
+  auc.polygon.col = "lightblue",
+  print.thres = "best",
+  main = "ROC Curve - Best Classification Model"
+)
+```
+
+This curve confirms that the lasso logistic model has the best "accuracy" with an AUC of 0.721. The diagonal line in the ROC curve plot represents a model that randomly guesses the classification. We can infer that this model could be effective, but it is not highly accurate in predicting discounted items. The blue line shows us the trade off between sensitivity on the Y axis and Specificity on the X axis. This could be the balance between finding the actual sale items and not mislabeling non-discounted items as on sale. The black dot represents our optimal point between these two elements.
+
+We can see the optimal threshold for our model is marked as 0.201. At this threshold, we see the point shows 0.6, and 0.732. This means that, at the optimal threshold of 0.201, the model achieves 60% sensitivity. This means it correctly identifies 60% of discounted items. The 73.2% specificity demonstrates that it correctly identifies 73.2% of non discounted items. This is the inherent trade off of models such as these, where roughly 27% of non-discounted items are incorrectly flagged as on sale, also know in this case as a false positive.
+
+### 4.7: Confusion Matrix
+
+This confusion matrix will show the outcome classifications of our logistic model.
+
+```{r conf-matrix}
+# select the classification threshold
+predicted_class <- ifelse(best_prob > 0.201, "Yes", "No")
+
+# matrix
+confusionMatrix(as.factor(predicted_class), class_test$is_discounted, positive = "Yes")
+```
+
+After reviewing the confusion matrix, we can see that our model accuracy is statistically worse than simply guessing that every observation is not discounted. However, this was a trade-off made deliberately by lowering the threshold to our optimally indicated 0.201 to "catch" discounted items in our data.
+
+This demonstrates the trade-offs that a classification model makes, specifically when dealing with a data set with high class-imbalance. While the overall accuracy is much lower than guessing "not on sale" for every item, this model still manages to provide modest predictive power, specifically for sale items which was the models purpose. In the end, this model is limited by the features in the data.
+
+### 4.8: Classification Model Summary
+
+Our best performing classification model is the Lasso regression. This is represented by it's AUC in comparison with other models. However, all models have essentially the same predictive power in terms of AUC.
+
+We can see from our output the key positive predictors of a product going on sale are: being a product designed by IKEA, being a larger item in terms of volume, and being furniture for children.
+
+For the classification model, it seems like regularization did not improve model performance much, indicated by the fact that all the models performed relatively similarly. This suggested that the baseline model was not over fitting the data, and that shrinking the coefficient or eliminating certain variables did not help the model to significantly improve the models ability to predict whether or not an item would be on sale. In this case, the features available in our data seem to have limited power to predict the discounts.
+
+------------------------------------------------------------------------
+
+## Part 5: Conclusions
+
+With this data set, we were able to build a price prediction model and discount status classification model.
+
+For price prediction, the Elastic Net model performed best on the test set with the lowest RMSE. For classification, the Lasso logistic regression achieved the highest AUC (0.72). However, all models performed similarly well.
+
+All these models were evaluated with a 10-fold cross-validation, meant to keep the performance estimates strong while reducing the risk of overfitting the model to the data. By using a baseline model for each model type, followed by different regularization model types, we could make an informed choice as to which model functioned the best. Lastly, all the models were trained on specified training data, and then tested on reserved test data, to ensure an honest test after their creation.
+
+The data limited the predictive power of both models. For the price prediction model, there are likely other factors that explain variance in price that were not represented in the data. For example, the construction material. For the classification model, the very little amount of observations in the data that were discounted was challenging to the modeling process. It meant the model had less opportunities to learn discount patterns in the data.
+
+Overall, for being created from a data set of 13 variables, the models produced modest results. Both models would benefit from more predictor variables, which could be included in future models to improve their predictive power.
